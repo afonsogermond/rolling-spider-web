@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="pt">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Rolling Spider · Web Bluetooth</title>
+<style>
+  :root{
+    --bg:#0a0e15;--surface:#10151f;--surface2:#161d2a;--surface3:#1b2433;
+    --border:#222c3c;--border2:#2c384b;--txt:#e8eef7;--muted:#8696ac;
+    --accent:#5b9dff;--good:#34d399;--warn:#f5a524;--bad:#f8716a;
+  }
+  *{box-sizing:border-box;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--txt);
+    font:14px/1.4 "Segoe UI",system-ui,sans-serif;position:fixed;inset:0;touch-action:none}
+  .num{font-variant-numeric:tabular-nums}
+  .top{position:absolute;top:0;left:0;right:0;display:flex;align-items:center;gap:8px;padding:8px 12px;z-index:5}
+  .chip{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border:1px solid var(--border);
+    border-radius:999px;background:var(--surface);font-size:12px;color:var(--muted)}
+  .chip b{color:var(--txt)}
+  .dot{width:8px;height:8px;border-radius:50%;background:var(--bad)}
+  .dot.on{background:var(--good)} .dot.busy{background:var(--warn)}
+  .spacer{flex:1}
+  .btn{font:inherit;font-weight:600;color:var(--txt);background:var(--surface3);border:1px solid var(--border2);
+    border-radius:10px;padding:9px 13px;min-height:42px}
+  .btn:active{transform:translateY(1px)}
+  .btn.primary{background:#2559b8;border-color:#3a72cc;color:#fff}
+  .btn.go{background:#13502f;border-color:#1f7a48;color:#c8ffe0}
+  .btn.emg{background:#3a1816;border-color:#7a2f2a;color:#ffb3ad;font-weight:800}
+  .center{position:absolute;top:54px;left:50%;transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;gap:8px;z-index:4}
+  .actions{display:flex;gap:8px}
+  .axes{display:flex;gap:10px;font-size:11px;color:var(--muted)} .axes b{color:var(--txt)}
+  .stick{position:absolute;bottom:18px;width:40vw;max-width:230px;height:40vw;max-height:230px;border-radius:50%;
+    background:radial-gradient(circle at 50% 45%,#18243c,#0c1320 72%);border:1px solid var(--border2);
+    box-shadow:inset 0 0 40px rgba(0,0,0,.55);touch-action:none}
+  .stick.left{left:16px} .stick.right{right:16px}
+  .stick .ring{position:absolute;inset:18%;border:1px dashed var(--border2);border-radius:50%}
+  .stick .cx,.stick .cy{position:absolute;background:var(--border)}
+  .stick .cx{left:50%;top:12%;bottom:12%;width:1px} .stick .cy{top:50%;left:12%;right:12%;height:1px}
+  .stick .knob{position:absolute;left:50%;top:50%;width:64px;height:64px;margin:-32px 0 0 -32px;border-radius:50%;
+    background:radial-gradient(circle at 35% 30%,#8fc0ff,var(--accent));box-shadow:0 0 18px rgba(91,157,255,.6);transition:transform .03s}
+  .stick .lab{position:absolute;left:0;right:0;text-align:center;font-size:10px;color:var(--muted)}
+  .stick .lab.t{top:6px} .stick .lab.b{bottom:6px}
+  .sens{position:absolute;bottom:18px;left:50%;transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;gap:6px;z-index:4;width:34vw;max-width:200px}
+  .sens input{width:100%;accent-color:var(--accent)} .sens span{font-size:11px;color:var(--muted)}
+  .overlay{position:absolute;inset:0;background:var(--bg);display:flex;flex-direction:column;align-items:center;justify-content:center;
+    text-align:center;z-index:20;padding:28px;gap:14px}
+  .overlay h1{font-size:18px;margin:0} .overlay p{color:var(--muted);font-size:13px;max-width:420px;margin:0}
+  .overlay.hidden{display:none}
+  .rotate{position:absolute;inset:0;background:var(--bg);display:none;align-items:center;justify-content:center;text-align:center;z-index:15;padding:30px;color:var(--muted)}
+  @media (orientation:portrait){ .rotate.show{display:flex} }
+  code{background:var(--surface3);padding:1px 6px;border-radius:5px;font-size:12px}
+</style>
+</head>
+<body>
+  <!-- ecra inicial / ligacao (requestDevice precisa de toque do utilizador) -->
+  <div class="overlay" id="ov">
+    <h1>🚁 Rolling Spider · Web Bluetooth</h1>
+    <p id="ovMsg">Controlo BLE direto do telemóvel — sem PC. Põe o telemóvel na horizontal,
+      liga o drone (LEDs verdes) e toca em <b>Ligar ao drone</b>.</p>
+    <button class="btn primary" id="btnConnect" style="font-size:16px;padding:14px 22px">Ligar ao drone</button>
+    <p id="ovHint" style="color:var(--faint,#5b6678);font-size:12px"></p>
+  </div>
+
+  <div class="top">
+    <span class="chip"><span class="dot" id="dot"></span><span id="connTxt">desligado</span></span>
+    <span class="chip">🔋 <b class="num" id="batt">—</b></span>
+    <span class="chip">✈ <b id="state">—</b></span>
+    <span class="spacer"></span>
+    <button class="btn emg" id="btnEmg">⛔</button>
+  </div>
+
+  <div class="center">
+    <div class="actions">
+      <button class="btn go" id="btnTO">↑ Descolar</button>
+      <button class="btn" id="btnLand">↓ Aterrar</button>
+      <button class="btn" id="btnTrim">⊹ Trim</button>
+    </div>
+    <div class="axes">
+      <span>gaz <b class="num" id="vG">0</b></span><span>yaw <b class="num" id="vY">0</b></span>
+      <span>pitch <b class="num" id="vP">0</b></span><span>roll <b class="num" id="vR">0</b></span>
+    </div>
+  </div>
+
+  <div class="stick left" id="sL"><div class="ring"></div><div class="cx"></div><div class="cy"></div>
+    <div class="lab t">subir</div><div class="lab b">descer</div><div class="knob" id="kL"></div></div>
+  <div class="stick right" id="sR"><div class="ring"></div><div class="cx"></div><div class="cy"></div>
+    <div class="lab t">frente</div><div class="lab b">trás</div><div class="knob" id="kR"></div></div>
+
+  <div class="sens"><input type="range" id="sens" min="20" max="100" step="5" value="60">
+    <span>sensibilidade <b id="sensV" style="color:var(--txt)">60%</b></span></div>
+
+  <div class="rotate" id="rot">📱➡️ Roda o telemóvel para a horizontal.</div>
+
+<script>
+"use strict";
+const $=(id)=>document.getElementById(id);
+
+// ---- UUIDs (iguais a protocol.py) ----
+const SVC_CMD   = "9a66fa00-0800-9191-11e4-012d1540cb8e";
+const SVC_NOTIF = "9a66fb00-0800-9191-11e4-012d1540cb8e";
+const C_PCMD="9a66fa0a-0800-9191-11e4-012d1540cb8e", C_CMD="9a66fa0b-0800-9191-11e4-012d1540cb8e",
+      C_EMG="9a66fa0c-0800-9191-11e4-012d1540cb8e", C_FLIGHT="9a66fb0e-0800-9191-11e4-012d1540cb8e",
+      C_BATT="9a66fb0f-0800-9191-11e4-012d1540cb8e";
+const PREFIXES=["RS_","NewZ_","Mars_","Travis_","Maclan_","Mambo_","Blaze_","Swat_"];
+const FLYING={0:"landed",1:"takingoff",2:"hovering",3:"flying",4:"landing",5:"emergency",6:"rolling"};
+const ALERT={0:"none",1:"user",2:"cut_out",3:"critical_battery",4:"low_battery",5:"too_much_angle"};
+
+// ---- estado ----
+let dev=null, gatt=null, cP=null, cC=null, cE=null;
+let running=false, busy=false, connected=false, flyingState="unknown";
+const seq={a:0,b:0,c:0};
+let L={x:0,y:0}, R={x:0,y:0}, sens=0.6;
+const clamp=(v)=>Math.max(-100,Math.min(100,Math.round(v)));
+const sleep=(ms)=>new Promise(r=>setTimeout(r,ms));
+const nA=()=>{seq.a=(seq.a+1)&0xff;return seq.a;}, nB=()=>{seq.b=(seq.b+1)&0xff;return seq.b;}, nC=()=>{seq.c=(seq.c+1)&0xff;return seq.c;};
+
+// ---- frames (bytes identicos a protocol.py, ja validados) ----
+const Bx=(...a)=>Uint8Array.from(a);
+const fTakeoff=(s)=>Bx(0x02,s&0xff,0x02,0x00,0x01,0x00);
+const fLand=(s)=>Bx(0x02,s&0xff,0x02,0x00,0x03,0x00);
+const fFlat=(s)=>Bx(0x02,s&0xff,0x02,0x00,0x00,0x00);
+const fEmg=(s)=>Bx(0x02,s&0xff,0x02,0x00,0x04,0x00);
+const fAllSettings=(s)=>Bx(0x04,s&0xff,0x00,0x02,0x00,0x00);
+const fAllStates=(s)=>Bx(0x04,s&0xff,0x00,0x04,0x00,0x00);
+function fSettingsDate(s){ const d="2014-10-28"; const a=[0x04,s&0xff,0x00,0x04,0x01,0x00];
+  for(const ch of d) a.push(ch.charCodeAt(0)); a.push(0x00); return Uint8Array.from(a); }
+function fPcmd(s,flag,roll,pitch,yaw,gaz){
+  const b=new Uint8Array(19), dv=new DataView(b.buffer);
+  b[0]=0x02;b[1]=s&0xff;b[2]=0x02;b[3]=0x00;b[4]=0x02;b[5]=0x00;
+  dv.setInt8(6,flag?1:0); dv.setInt8(7,clamp(roll)); dv.setInt8(8,clamp(pitch));
+  dv.setInt8(9,clamp(yaw)); dv.setInt8(10,clamp(gaz)); dv.setFloat32(11,0,true);
+  return b; // 15..18 ja sao 0
+}
+
+// ---- escrita BLE (sem resposta; guarda contra sobreposicao) ----
+async function wPcmd(buf){ return cP.writeValueWithoutResponse ? cP.writeValueWithoutResponse(buf) : cP.writeValue(buf); }
+async function wCmd(buf){ return cC.writeValueWithoutResponse ? cC.writeValueWithoutResponse(buf) : cC.writeValue(buf); }
+async function wEmg(buf){ return cE.writeValueWithoutResponse ? cE.writeValueWithoutResponse(buf) : cE.writeValue(buf); }
+
+// ---- ligacao ----
+async function connect(){
+  if(!navigator.bluetooth){ ovErr("Este browser não tem Web Bluetooth. Android: usa Chrome/Edge. iPhone: usa a app Bluefy. (E a página tem de estar em HTTPS.)"); return; }
+  try{
+    $("ovMsg").textContent="A escolher o drone…";
+    dev = await navigator.bluetooth.requestDevice({ filters: PREFIXES.map(p=>({namePrefix:p})), optionalServices:[SVC_CMD,SVC_NOTIF] });
+    dev.addEventListener("gattserverdisconnected", onDisconnected);
+    $("ovMsg").textContent="A ligar…";
+    gatt = await dev.gatt.connect();
+    const cmdSvc = await gatt.getPrimaryService(SVC_CMD);
+    cP = await cmdSvc.getCharacteristic(C_PCMD);
+    cC = await cmdSvc.getCharacteristic(C_CMD);
+    cE = await cmdSvc.getCharacteristic(C_EMG);
+    const ntfSvc = await gatt.getPrimaryService(SVC_NOTIF);
+    for(const u of [C_BATT,C_FLIGHT]){
+      try{ const c=await ntfSvc.getCharacteristic(u); await c.startNotifications(); c.addEventListener("characteristicvaluechanged", onNotif); }catch(e){}
+    }
+    await sleep(500);
+    await wCmd(fSettingsDate(nB())); await sleep(120);
+    await wCmd(fAllSettings(nB())); await sleep(120);
+    await wCmd(fAllStates(nB())); await sleep(120);
+    await wCmd(fFlat(nB())); await sleep(120); await wCmd(fFlat(nB()));
+    connected=true; setDot("on"); $("connTxt").textContent="ligado"; $("ov").classList.add("hidden");
+    startLoop();
+  }catch(e){ ovErr("Falha: "+e.message); }
+}
+function ovErr(msg){ $("ovMsg").textContent=msg; setDot(""); }
+
+function onDisconnected(){ connected=false; running=false; setDot(""); $("connTxt").textContent="desligado";
+  $("ovMsg").textContent="Ligação perdida. Toca para ligar de novo."; $("ov").classList.remove("hidden"); }
+
+// ---- loop PCMD ~20Hz (keep-alive) ----
+function startLoop(){ running=true; loop(); }
+async function loop(){
+  while(running && gatt && gatt.connected){
+    if(!busy){
+      busy=true;
+      const k=sens;
+      const gaz=L.y*100*k, yaw=L.x*100*k, pitch=R.y*100*k, roll=R.x*100*k;
+      const flag=(roll||pitch||yaw||gaz)?1:0;
+      $("vG").textContent=clamp(gaz);$("vY").textContent=clamp(yaw);$("vP").textContent=clamp(pitch);$("vR").textContent=clamp(roll);
+      try{ await wPcmd(fPcmd(nA(),flag,roll,pitch,yaw,gaz)); }catch(e){}
+      busy=false;
+    }
+    await sleep(50);
+  }
+}
+
+// ---- telemetria ----
+function onNotif(ev){
+  const dv=ev.target.value; if(dv.byteLength<7) return;
+  const pr=dv.getUint8(2), cl=dv.getUint8(3), cm=dv.getUint8(4);
+  if(pr===0x00&&cl===0x05&&cm===0x01){ $("batt").textContent=dv.getUint8(6)+"%"; }
+  else if(pr===0x02&&cl===0x03&&cm===0x01){ flyingState=FLYING[dv.getUint8(6)]||("code"+dv.getUint8(6)); $("state").textContent=flyingState; }
+  else if(pr===0x02&&cl===0x03&&cm===0x02){ const a=ALERT[dv.getUint8(6)]||("code"+dv.getUint8(6)); $("state").textContent=flyingState+(a!=="none"?" ⚠"+a:""); }
+}
+
+// ---- comandos ----
+async function cmdTakeoff(){ if(connected) try{await wCmd(fTakeoff(nB()));}catch(e){} }
+async function cmdLand(){ if(connected){ neutral(); try{await wCmd(fLand(nB()));}catch(e){} } }
+async function cmdTrim(){ if(connected) try{await wCmd(fFlat(nB()));}catch(e){} }
+async function cmdEmg(){ if(connected){ neutral(); try{await wEmg(fEmg(nC()));}catch(e){} } }
+
+// ---- sticks (multi-touch) ----
+function makeStick(el,knob,cb){
+  let pid=null;
+  function set(cx,cy){ const r=el.getBoundingClientRect(),R=r.width/2;
+    let dx=(cx-(r.left+R))/R, dy=(cy-(r.top+R))/R; const m=Math.hypot(dx,dy); if(m>1){dx/=m;dy/=m;}
+    if(Math.abs(dx)<0.08)dx=0; if(Math.abs(dy)<0.08)dy=0;
+    knob.style.transform=`translate(${dx*R*0.66}px,${dy*R*0.66}px)`; cb(dx,-dy); }
+  el.addEventListener("pointerdown",e=>{ if(pid!==null)return; pid=e.pointerId; el.setPointerCapture(pid); set(e.clientX,e.clientY); });
+  el.addEventListener("pointermove",e=>{ if(e.pointerId!==pid)return; set(e.clientX,e.clientY); });
+  const end=(e)=>{ if(e.pointerId!==pid)return; pid=null; knob.style.transform="translate(0,0)"; cb(0,0); };
+  el.addEventListener("pointerup",end); el.addEventListener("pointercancel",end); el.addEventListener("lostpointercapture",end);
+}
+function neutral(){ L={x:0,y:0}; R={x:0,y:0}; $("kL").style.transform="translate(0,0)"; $("kR").style.transform="translate(0,0)"; }
+makeStick($("sL"),$("kL"),(x,y)=>{L={x,y};});
+makeStick($("sR"),$("kR"),(x,y)=>{R={x,y};});
+document.addEventListener("visibilitychange",()=>{ if(document.hidden) neutral(); });
+window.addEventListener("blur", neutral);
+
+function setDot(s){ $("dot").className="dot"+(s==="on"?" on":s==="busy"?" busy":""); }
+$("btnConnect").onclick=connect;
+$("btnTO").onclick=cmdTakeoff; $("btnLand").onclick=cmdLand; $("btnTrim").onclick=cmdTrim; $("btnEmg").onclick=cmdEmg;
+$("sens").oninput=(e)=>{ sens=+e.target.value/100; $("sensV").textContent=e.target.value+"%"; };
+
+// avisos iniciais
+if(!navigator.bluetooth){ $("ovHint").textContent="⚠ Web Bluetooth indisponível neste browser/contexto (precisa de Chrome Android ou Bluefy iOS, e HTTPS)."; }
+else if(!window.isSecureContext){ $("ovHint").textContent="⚠ Página não está em HTTPS — o Web Bluetooth vai ser bloqueado. Abre a versão HTTPS."; }
+function checkRot(){ $("rot").classList.toggle("show", window.matchMedia("(orientation:portrait)").matches && connected); }
+window.addEventListener("orientationchange", checkRot); window.addEventListener("resize", checkRot);
+</script>
+</body>
+</html>
